@@ -14,6 +14,9 @@ The interesting part is not that it fixes bugs. It is that you can see it
 > The engine is upstream; RedGreen is the product on top of it. The original
 > README is preserved at [docs/UPSTREAM-README.md](docs/UPSTREAM-README.md).
 
+**▶ Demo video:** _<!-- paste the link here -->_ — a full run, the guard refusing
+an attempt to delete the failing test, and the judge disagreeing with the agent.
+
 ---
 
 ```
