@@ -9,6 +9,7 @@ closures happened the first time.
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 from s17code.core.live_graph import TaskSpec
@@ -28,7 +29,7 @@ async def run_validate_work(ctx: RunContext, task: TaskSpec) -> dict[str, Any]:
     must not get is the ability to fix anything: a validator that can
     edit will eventually validate what it can edit.
     """
-    from s17code.coding.validate import VALIDATOR_SYSTEM, summarise, validator_goal
+    from s17code.coding.validate import from_execution, summarise, validator_goal
 
     if int(os.getenv("_S17_VALIDATION_DEPTH", "0")) >= 1:
         return {"summary": "validators do not spawn validators", "passed": True,
@@ -55,11 +56,29 @@ async def run_validate_work(ctx: RunContext, task: TaskSpec) -> dict[str, Any]:
         os.environ.pop("_S17_VALIDATION_DEPTH", None)
 
     answer = (child.get("answer") or "").strip()
-    parsed = _parse_json_object(answer) or {}
-    report = summarise(parsed) if parsed else {
-        "passed": False, "findings": [], "summary": answer[:2_000],
-        "blockers": 0, "reproduced_any": False,
-    }
+
+    # Three sources of verdict, in descending order of how hard they are to
+    # talk around.
+    #
+    # 1. What it EXECUTED. Exit codes from the child's own graph. Preferred,
+    #    because a validator that ran the suite and got 0 has demonstrated the
+    #    thing, whatever prose it wrapped around it — and one that ran nothing
+    #    has not validated anything, which is the failure this exists to catch.
+    # 2. A structured verdict, if the child happened to answer in JSON.
+    # 3. Fail closed, flagged `unparsed` so a caller can tell "could not read
+    #    the answer" apart from "found the code broken". Reporting the first as
+    #    the second invents a finding nobody made.
+    executed = from_execution(child.get("graph", {}).get("nodes", {}) or {}, answer)
+    if executed is not None:
+        report = executed
+    else:
+        parsed = _parse_json_object(answer) or {}
+        report = summarise(parsed) if parsed else {
+            "passed": False, "findings": [], "summary": answer[:2_000],
+            "blockers": 0, "reproduced_any": False, "unparsed": True,
+        }
+        report.setdefault("verdict_from", "answer" if parsed else "none")
+
     return {**report, "validator_run_id": child.get("run_id"),
             "validator_status": child.get("status")}
 
