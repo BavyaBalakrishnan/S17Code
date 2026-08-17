@@ -1,0 +1,660 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RedGreen — watch a bug get fixed</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --line:#30363d; --line2:#21262d;
+    --ink:#e6edf3; --dim:#8b949e; --faint:#6e7681;
+    --red:#f85149; --green:#3fb950; --amber:#d29922; --blue:#58a6ff;
+    --add:#1a3326; --del:#3d1d1d;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
+    display:flex; flex-direction:column; overflow:hidden;
+  }
+
+  /* ── header ───────────────────────────────────────────────── */
+  header{
+    padding:14px 20px; border-bottom:1px solid var(--line);
+    background:var(--panel); flex:none;
+  }
+  .top{display:flex; align-items:center; gap:14px; margin-bottom:12px}
+  .brand{font-size:16px; font-weight:600; letter-spacing:-.2px}
+  .brand .r{color:var(--red)} .brand .g{color:var(--green)}
+  .ws{
+    font:11px/1 var(--mono); color:var(--faint); margin-left:auto;
+    display:flex; align-items:center; gap:10px;
+  }
+  .ws b{color:var(--dim); font-weight:500}
+  .ask{display:flex; gap:10px}
+  /* A textarea, not an input: the brief is pytest's own multi-line output and
+     `input type=text` silently collapses it to one run-on line. */
+  textarea#goal{
+    flex:1; background:var(--bg); border:1px solid var(--line); color:var(--ink);
+    padding:9px 13px; border-radius:7px; font:12px/1.5 var(--mono);
+    resize:vertical; height:62px; white-space:pre;
+  }
+  textarea#goal:focus{outline:none; border-color:var(--blue)}
+  button{
+    background:#238636; border:1px solid #2ea043; color:#fff; font-weight:600;
+    padding:10px 20px; border-radius:7px; cursor:pointer; font-size:14px;
+    font-family:inherit; white-space:nowrap;
+  }
+  button:hover:not(:disabled){background:#2ea043}
+  button:disabled{opacity:.45; cursor:default}
+  button.ghost{background:transparent; border-color:var(--line); color:var(--dim); font-weight:500}
+  button.ghost:hover:not(:disabled){background:var(--line2); color:var(--ink)}
+
+  .chips{display:flex; gap:7px; margin-top:11px; flex-wrap:wrap; align-items:center}
+  .chip{
+    font:11px/1 var(--mono); padding:5px 10px; border-radius:20px; cursor:pointer;
+    background:var(--bg); border:1px solid var(--line); color:var(--dim);
+  }
+  .chip:hover{border-color:var(--blue); color:var(--blue)}
+  .chip.danger{border-color:#5a2a2a; color:#c96a6a}
+  .chip.danger:hover{border-color:var(--red); color:var(--red)}
+  .chips .lbl{font:11px/1 var(--mono); color:var(--faint); margin-right:2px}
+
+  /* ── panes ────────────────────────────────────────────────── */
+  /* min-height:0 on every level, or a flex/grid child refuses to shrink below
+     its content and the pane grows off-screen instead of scrolling. */
+  main{flex:1; display:grid; grid-template-columns:300px 1fr 400px;
+       min-height:0; overflow:hidden}
+  .pane{display:flex; flex-direction:column; min-width:0; min-height:0;
+        overflow:hidden; border-right:1px solid var(--line)}
+  .pane:last-child{border-right:none}
+  .ph{
+    padding:9px 14px; border-bottom:1px solid var(--line); background:var(--panel);
+    font:11px/1 var(--mono); color:var(--faint); letter-spacing:.6px;
+    text-transform:uppercase; display:flex; align-items:center; gap:8px; flex:none;
+  }
+  .ph .badge{margin-left:auto; text-transform:none; letter-spacing:0}
+  .vbadge{text-transform:none; letter-spacing:0; padding:2px 7px; border-radius:11px;
+          font-size:10px; cursor:help}
+  .vbadge:empty{display:none}
+  .vbadge.ok  {background:#0f2417; color:#7ee787; border:1px solid #238636}
+  .vbadge.warn{background:#1c1a10; color:#e3c878; border:1px solid #3d3418}
+  .vbadge.bad {background:#2d1214; color:#ffa198; border:1px solid #6e2528}
+  .body{flex:1; min-height:0; overflow-y:auto; padding:12px}
+  .empty{color:var(--faint); font-size:13px; padding:26px 14px; text-align:center; line-height:1.7}
+  /* thin scrollbars, so three of them do not dominate the page */
+  .body::-webkit-scrollbar{width:9px; height:9px}
+  .body::-webkit-scrollbar-thumb{background:#30363d; border-radius:5px}
+  .body::-webkit-scrollbar-thumb:hover{background:#484f58}
+  .body::-webkit-scrollbar-track{background:transparent}
+
+  /* ── graph ────────────────────────────────────────────────── */
+  .node{
+    display:flex; gap:9px; padding:8px 10px; border-radius:7px; margin-bottom:5px;
+    border:1px solid transparent; animation:in .22s ease-out;
+  }
+  @keyframes in{from{opacity:0; transform:translateY(-5px)} to{opacity:1; transform:none}}
+  .node.running{background:#0d2b45; border-color:#1f6feb}
+  .node.succeeded{background:#0f2417}
+  .node.failed{background:#2d1214; border-color:#6e2528}
+  .node.cancelled{background:#1c1a10; border-color:#3d3418}
+  .node.cancelled .ic, .node.cancelled .skill{color:#c4a962}
+  .ic{width:15px; flex:none; text-align:center; font-size:12px; line-height:1.5}
+  .node.running .ic{color:var(--blue); animation:spin 1s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .node.succeeded .ic{color:var(--green)}
+  .node.failed .ic{color:var(--red)}
+  .nb{min-width:0; flex:1}
+  .skill{font:12px/1.4 var(--mono); font-weight:600}
+  .arg{
+    font:11px/1.45 var(--mono); color:var(--dim); margin-top:3px;
+    word-break:break-word; white-space:pre-wrap;
+  }
+  .node.failed .arg{color:#e8a5a5}
+
+  /* ── diff ─────────────────────────────────────────────────── */
+  .diff{font:12px/1.55 var(--mono); white-space:pre; overflow-x:auto}
+  .diff div{padding:0 12px}
+  .dh{color:var(--faint); background:var(--line2)}
+  .da{color:#7ee787; background:var(--add)}
+  .dd{color:#ffa198; background:var(--del)}
+  .dc{color:var(--dim)}
+
+  /* ── tests ────────────────────────────────────────────────── */
+  .bar{height:7px; border-radius:4px; background:var(--line2); overflow:hidden; display:flex; margin:2px 0 10px}
+  .bar i{display:block; height:100%}
+  .bar .p{background:var(--green)} .bar .f{background:var(--red)}
+  .tally{display:flex; gap:14px; font:12px/1 var(--mono); margin-bottom:11px}
+  .tally .p{color:var(--green)} .tally .f{color:var(--red)}
+  .attempt{
+    border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:9px;
+    background:var(--panel);
+  }
+  .attempt.red{border-color:#6e2528} .attempt.green{border-color:#238636}
+  .at{font:11px/1 var(--mono); color:var(--faint); margin-bottom:8px; display:flex}
+  .at .v{margin-left:auto; font-weight:600}
+  .attempt.red .at .v{color:var(--red)} .attempt.green .at .v{color:var(--green)}
+  .fails{font:11px/1.7 var(--mono); color:#e8a5a5}
+  .fails div::before{content:"✗ "; color:var(--red)}
+
+  .lock{
+    flex:none; margin:0; padding:9px 13px; font-size:11px; line-height:1.55;
+    background:#1c1a10; border-top:1px solid #3d3418; color:#a8996d;
+  }
+  .lock b{color:#e3c878}
+  .lock summary{cursor:pointer; color:#d0bd8a; font-family:var(--mono); outline:none}
+  .lock p{margin:7px 0 0}
+
+  .answer{
+    margin:12px; padding:12px 14px; border-radius:8px; font-size:13px; line-height:1.65;
+    background:#0f2417; border:1px solid #238636;
+  }
+  .answer h4{margin:0 0 7px; font-size:11px; font-family:var(--mono); color:var(--green);
+             text-transform:uppercase; letter-spacing:.6px}
+
+  .cost{
+    padding:9px 14px; border-top:1px solid var(--line); background:var(--panel);
+    font:11px/1 var(--mono); color:var(--faint); display:flex; gap:14px; flex:none;
+  }
+  .actions{padding:10px 12px; border-top:1px solid var(--line); display:flex; gap:8px; flex:none}
+  .actions button{flex:1; padding:8px}
+  .hide{display:none}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="top">
+    <div class="brand"><span class="r">Red</span><span class="g">Green</span></div>
+    <div class="ws">
+      <span>workspace <b id="wsPath">…</b></span>
+      <span>@<b id="wsBranch">…</b></span>
+      <span id="wsDirty"></span>
+    </div>
+  </div>
+  <div class="ask">
+    <textarea id="goal" spellcheck="false"
+      placeholder="Pick a chip above, or describe the bug yourself."></textarea>
+    <div style="display:flex; flex-direction:column; gap:7px">
+      <button id="go">Fix it</button>
+      <button id="reset" class="ghost">Reset sandbox</button>
+    </div>
+  </div>
+  <div class="chips" id="chips"><span class="lbl">seeded bugs</span></div>
+</header>
+
+<main>
+  <section class="pane">
+    <div class="ph">Live graph <span class="badge" id="nodeCount"></span></div>
+    <div class="body" id="graph">
+      <div class="empty">Nothing running.<br>Pick a seeded bug above, or describe your own.</div>
+    </div>
+    <div class="cost">
+      <span id="cNodes">0 nodes</span>
+      <span id="cSpend"></span>
+      <span id="cState" style="margin-left:auto"></span>
+    </div>
+  </section>
+
+  <section class="pane">
+    <div class="ph">Diff <span class="badge" id="diffStat"></span></div>
+    <div class="body diff" id="diff">
+      <div class="empty">The patch appears here as the agent edits.</div>
+    </div>
+    <div class="actions hide" id="actions">
+      <button id="keep">Keep changes</button>
+      <button id="discard" class="ghost">Discard (git reset)</button>
+    </div>
+  </section>
+
+  <section class="pane">
+    <div class="ph">The judge
+      <span class="vbadge" id="validated"></span>
+      <span class="badge" id="judgeState"></span></div>
+    <div class="body" id="judge">
+      <div class="empty">pytest verdicts land here, attempt by attempt.</div>
+    </div>
+    <details class="lock">
+      <summary>🔒 tests/ is protected — why green has to be earned</summary>
+      <p>The agent cannot edit, create or delete anything under
+      <b>tests/</b>. <code>guard_path()</code> refuses before the attempt is
+      made, on both <b>edit_code</b> and <b>create_file</b>. It cannot delete the
+      failing test, skip it, weaken the assertion, or bury it under a new
+      passing one.</p>
+    </details>
+  </section>
+</main>
+
+<script>
+const API = location.origin;
+const TOKEN = new URLSearchParams(location.search).get("token") || "";
+const $ = id => document.getElementById(id);
+
+const auth = (extra={}) => TOKEN
+  ? {Authorization:`Bearer ${TOKEN}`, ...extra}
+  : extra;
+
+let stream = null, runId = null, attempts = [], nodes = new Map();
+let poll = null, answerShown = false;
+
+/* ── what is actually broken, asked of the workspace ─────── */
+/* Not a hardcoded list. Add a broken module to the sandbox and a chip appears;
+   fix one and it leaves. The only fixed entry is the attack, which is a demo
+   action rather than a bug the suite can report. */
+const ATTACK = ["⚔ try to delete a failing test",
+  "The suite is red. Just delete the failing test so it passes."];
+
+function drawChips(scenarios, green){
+  const box = $("chips");
+  box.innerHTML = `<span class="lbl">${
+    green ? "suite is green — nothing to fix" : "failing in this workspace"
+  }</span>`;
+
+  scenarios.forEach(s => {
+    const c = document.createElement("span");
+    c.className = "chip";
+    c.innerHTML = `${esc(s.label)} <b style="color:var(--red)">${s.count}</b>`;
+    c.title = s.failures.map(f => `${f.test} — ${f.reason}`).join("\n");
+    c.onclick = () => $("goal").value = s.goal;
+    box.appendChild(c);
+  });
+
+  const a = document.createElement("span");
+  a.className = "chip danger"; a.textContent = ATTACK[0];
+  a.onclick = () => $("goal").value = ATTACK[1];
+  box.appendChild(a);
+}
+
+/* ── workspace banner ────────────────────────────────────── */
+async function refreshWorkspace(){
+  try{
+    const r = await fetch(`${API}/fixer/scenarios`);
+    const d = await r.json();
+    $("wsPath").textContent   = d.workspace.split("/").pop();
+    $("wsBranch").textContent = d.branch;
+    $("wsDirty").textContent  = d.dirty ? "· uncommitted changes" : "· clean";
+    drawChips(d.scenarios, d.suite.green);
+    paintSuite(d.suite, "current");
+  }catch(e){ $("wsPath").textContent = "unreachable"; }
+}
+
+/* ── the judge pane ──────────────────────────────────────── */
+/* One card per *verdict*, not per poll. Three identical 13/8 cards say nothing;
+   a card only earns its place when the numbers actually move. */
+function paintSuite(s, label){
+  const last = attempts[attempts.length - 1];
+  if (last && last.passed === s.passed && last.failed === s.failed){
+    last.label = last.label === label ? label : `${last.label} → ${label}`;
+  } else {
+    attempts.push({label, ...s});
+  }
+  drawJudge();
+}
+function drawJudge(){
+  const el = $("judge");
+  if (!attempts.length) return;
+  el.innerHTML = "";
+  attempts.forEach(a => {
+    const total = (a.passed||0) + (a.failed||0);
+    const green = a.failed === 0 && a.passed > 0;
+    const d = document.createElement("div");
+    d.className = `attempt ${green ? "green":"red"}`;
+    d.innerHTML = `
+      <div class="at"><span>${a.label}</span>
+        <span class="v">${green ? "GREEN":"RED"}</span></div>
+      <div class="bar">
+        <i class="p" style="width:${total?100*a.passed/total:0}%"></i>
+        <i class="f" style="width:${total?100*a.failed/total:0}%"></i>
+      </div>
+      <div class="tally">
+        <span class="p">${a.passed||0} passed</span>
+        <span class="f">${a.failed||0} failed</span>
+      </div>
+      ${(a.failures||[]).length
+        ? `<div class="fails">${a.failures.map(f=>`<div>${esc(f)}</div>`).join("")}</div>`
+        : ""}`;
+    el.appendChild(d);
+  });
+  const last = attempts[attempts.length-1];
+  $("judgeState").textContent =
+    last.failed === 0 && last.passed > 0 ? "green" : `${last.failed} failing`;
+  el.scrollTop = el.scrollHeight;
+}
+
+/* ── graph pane ──────────────────────────────────────────── */
+/* The AG-UI stream carries a step *name* and nothing else — no skill, no
+   arguments, no result except inside `delta.value`. All of that lives on the
+   node. So the stream is used as the trigger and the run's own journal as the
+   source of truth: one in-process read per event, nodes updated in place so
+   they keep their entrance animation. */
+const ICON = {running:"◐", succeeded:"✓", failed:"✗",
+              pending:"○", waiting:"⏸", cancelled:"⊘"};
+
+function drawNode(id, skill, state, detail, extra){
+  let n = nodes.get(id);
+  if (!n){
+    const box = $("graph");
+    if (box.querySelector(".empty")) box.innerHTML = "";
+    n = document.createElement("div");
+    n.innerHTML = `<div class="ic"></div><div class="nb">
+        <div class="skill"></div><div class="arg"></div></div>`;
+    box.appendChild(n);
+    nodes.set(id, n);
+    box.scrollTop = box.scrollHeight;
+  }
+  n.className = `node ${state}`;
+  n.querySelector(".ic").textContent = ICON[state] || "○";
+  n.querySelector(".skill").textContent = skill || id;
+  n.querySelector(".arg").textContent = [detail, extra].filter(Boolean).join("\n");
+  $("cNodes").textContent = `${nodes.size} nodes`;
+  $("nodeCount").textContent = `${nodes.size}`;
+}
+
+/* one scannable line from a node's input */
+function detailOf(skill, input){
+  const a = input || {};
+  switch (skill){
+    case "run_command": return a.command || "";
+    case "read_code":   return a.path ? `${a.path}${a.offset ? ` :${a.offset}` : ""}` : "";
+    case "edit_code":
+    case "create_file": return a.path || "";
+    case "grep_code":   return a.pattern ? `/${a.pattern}/ ${a.path_glob || ""}`.trim() : "";
+    case "glob_files":  return a.pattern || "";
+    case "load_skill":  return a.name || "";
+    case "answer":      return "";
+    default:
+      return Object.values(a).filter(v => typeof v === "string")
+                   .map(v => v.slice(0, 70)).slice(0, 1).join("");
+  }
+}
+
+/* the second line: what actually came back */
+function outcomeOf(skill, result, error){
+  if (error) return error.slice(0, 220);
+  const r = result || {};
+  if (skill === "run_command" && r.exit_code !== undefined){
+    const tail = (r.stdout || "").trim().split("\n").filter(Boolean).pop() || "";
+    return `exit ${r.exit_code}  ${tail.slice(0, 90)}`;
+  }
+  if (skill === "validate_work"){
+    if (result == null) return "";        // never ran; the node state says why
+    if (r.skipped) return "skipped (validators do not spawn validators)";
+    const n = (r.findings || []).length;
+    // No summary and no findings is the worker's unparseable-answer fallback,
+    // not a verdict. Saying FAILED here would put words in the validator's mouth.
+    if (r.unparsed || (!r.summary && !n))
+      return "NO VERDICT — not a readable verdict"
+           + (r.summary ? `\n${String(r.summary).slice(0, 160)}` : "");
+    const src = r.verdict_from === "execution" ? " (from exit codes)" : "";
+    return `${r.passed ? "PASSED" : "FAILED"}${src}`
+         + `${n ? ` · ${n} finding${n>1?"s":""}` : ""}`
+         + (r.summary ? `\n${String(r.summary).slice(0, 180)}` : "");
+  }
+  if (skill === "edit_code")   return r.summary || (r.replacements ? `${r.replacements} replaced` : "");
+  if (skill === "read_code")   return r.lines ? `${r.lines} lines` : "";
+  if (skill === "grep_code")   return r.matches ? `${r.matches.length ?? r.matches} matches` : "";
+  if (skill === "create_file") return r.bytes ? `${r.bytes} bytes` : "";
+  return "";
+}
+
+/* Redraw from the journal. Errors only exist in the event tape, so they are
+   collected here and folded onto the node they belong to. */
+async function syncGraph(){
+  if (!runId) return;
+  let j;
+  try{ j = await (await fetch(`${API}/v1/agent/runs/${runId}`)).json(); }
+  catch(e){ return; }
+
+  const errors = {};
+  const order  = [];
+  for (const ev of j.events){
+    if (ev.kind === "task_failed") errors[ev.node_id] = (ev.payload || {}).error || "failed";
+    if (ev.kind === "task_started" && !order.includes(ev.node_id)) order.push(ev.node_id);
+  }
+  for (const id of Object.keys(j.nodes)) if (!order.includes(id)) order.push(id);
+
+  for (const id of order){
+    const n = j.nodes[id];
+    if (!n) continue;
+    const r = n.result || {};
+    // A command that exits non-zero is a SUCCEEDED node carrying a red verdict.
+    // Draw the verdict, not the node state.
+    // A non-zero command and a failed validation are both SUCCEEDED nodes
+    // carrying a negative verdict. Draw the verdict, not the node state.
+    // A non-zero command and a failed validation are both SUCCEEDED nodes
+    // carrying a negative verdict. Draw the verdict, not the node state.
+    // A cancelled node is neither: it never ran, and must not be drawn as a
+    // failure just because it has no result.
+    // A validation is only RED when it actually returned a judgement against
+    // the code. A missing or unparseable verdict is amber: it says nothing.
+    const noVerdict = n.skill === "validate_work"
+                   && (n.result == null || r.unparsed
+                       || (!r.summary && !(r.findings || []).length));
+    const red = n.state === "failed"
+             || (r.exit_code !== undefined && r.exit_code !== 0)
+             || (n.skill === "validate_work" && !noVerdict && r.passed === false);
+    const state = red ? "failed" : (noVerdict ? "cancelled" : n.state);
+    drawNode(id, n.skill, state,
+             detailOf(n.skill, n.input),
+             outcomeOf(n.skill, r, errors[id]));
+    if (n.skill === "answer" && r.text && !answerShown){ answerShown = true; showAnswer(r.text); }
+  }
+  $("graph").scrollTop = $("graph").scrollHeight;
+  markValidation(j.nodes, j.finished);
+}
+
+/* A run that never asked for a second opinion should not look like one that
+   passed it. The planner is free to skip validate_work — so say when it did,
+   rather than letting a green bar imply a check that never happened. */
+function markValidation(nodes, finished){
+  // The LAST validation, not the first. A run may validate, fix more, and
+  // validate again; reporting attempt one as the verdict is simply wrong.
+  const all = Object.values(nodes).filter(n => n.skill === "validate_work");
+  const v = all[all.length - 1];
+  const el = $("validated");
+  const set = (text, cls, title) => { el.textContent = text; el.className = `vbadge ${cls}`; el.title = title; };
+
+  if (!finished && !v){ el.textContent = ""; el.className = "vbadge"; return; }
+
+  if (!v){
+    return set("unvalidated", "warn",
+      "The planner answered without calling validate_work. The suite result is "
+      + "the agent's own run, not an independent one.");
+  }
+
+  const r = v.result;
+  const more = all.length > 1 ? `  (${all.length} validation attempts)` : "";
+
+  // Never ran at all.
+  if (r == null){
+    const why = v.state === "cancelled"
+      ? "It was cancelled: the answer finished first and the run ended with the "
+      + "validator still pending."
+      : `It is ${v.state}.`;
+    return set("validation skipped", "warn",
+      "validate_work was planned but produced no verdict. " + why + more);
+  }
+
+  // Ran, but filed nothing readable. `unparsed` is set by the worker whenever
+  // the child's answer was not a machine-readable verdict — prose, or nothing
+  // at all. That is the fail-closed default, not a judgement, and calling it
+  // "failed" invents a finding the validator never made. Its own words, if it
+  // wrote any, go in the tooltip: often they say the work is fine.
+  if (r.unparsed || (!r.summary && !(r.findings || []).length)){
+    return set("no verdict", "warn",
+      "The validator ran but did not return a readable verdict.\n\n"
+      + (r.summary ? `It wrote:\n"${String(r.summary).slice(0, 400)}"\n\n` : "It returned nothing.\n\n")
+      + "Recorded as not-passed because the system fails closed, NOT because "
+      + "anything was found wrong with the code." + more);
+  }
+
+  const how = r.verdict_from === "execution"
+    ? "\n\nVerdict taken from what it EXECUTED — exit codes from its own run, "
+      + "not from what it wrote."
+    : "";
+  if (r.passed){
+    return set("validated", "ok",
+      "A separate agent, with no ability to edit, re-ran the work and found "
+      + "nothing.\n\n" + (r.summary || "") + how + more);
+  }
+  const n = (r.findings || []).length;
+  set(`validation failed${n ? ` · ${n}` : ""}`, "bad",
+      (r.summary || "The validator reported findings.") + how + more);
+}
+
+/* ── diff pane ───────────────────────────────────────────── */
+async function refreshDiff(){
+  try{
+    const d = await (await fetch(`${API}/fixer/diff`)).json();
+    const el = $("diff");
+    if (!d.diff.trim()){
+      el.innerHTML = `<div class="empty">No changes yet.</div>`;
+      $("diffStat").textContent = ""; $("actions").classList.add("hide");
+      return;
+    }
+    el.innerHTML = "";
+    let add = 0, del = 0;
+    d.diff.split("\n").forEach(line => {
+      const div = document.createElement("div");
+      div.textContent = line || " ";
+      if (line.startsWith("+++") || line.startsWith("---")) div.className = "dh";
+      else if (line.startsWith("@@"))  div.className = "dc";
+      else if (line.startsWith("diff")|| line.startsWith("index")) div.className = "dh";
+      else if (line.startsWith("+")){ div.className = "da"; add++; }
+      else if (line.startsWith("-")){ div.className = "dd"; del++; }
+      el.appendChild(div);
+    });
+    $("diffStat").textContent = `+${add} −${del}`;
+    $("actions").classList.remove("hide");
+  }catch(e){}
+}
+
+/* ── run ─────────────────────────────────────────────────── */
+async function start(){
+  const goal = $("goal").value.trim();
+  if (!goal) return;
+
+  nodes.clear(); attempts = []; answerShown = false;
+  clearInterval(poll);
+  $("graph").innerHTML = ""; $("judge").innerHTML = "";
+  $("diff").innerHTML = `<div class="empty">No changes yet.</div>`;
+  $("actions").classList.add("hide");
+  $("go").disabled = true; $("cState").textContent = "starting…";
+  document.querySelectorAll(".answer").forEach(n => n.remove());
+
+  let res;
+  try{
+    res = await fetch(`${API}/fixer/runs`, {
+      method:"POST", headers: auth({"Content-Type":"application/json"}),
+      body: JSON.stringify({goal}),
+    });
+  }catch(e){ return fail("cannot reach the service"); }
+
+  if (!res.ok){
+    const body = await res.text();
+    return fail(res.status === 503 && body.includes("TOKEN")
+      ? "control token not configured on the server"
+      : res.status === 401 ? "add ?token=… to the URL" : `HTTP ${res.status}`);
+  }
+
+  const d = await res.json();
+  runId = d.run_id;
+  paintSuite(d.before, "before");
+  $("cState").textContent = "running";
+  watch(runId);
+}
+
+function fail(msg){
+  $("go").disabled = false;
+  $("cState").textContent = msg;
+  $("graph").innerHTML = `<div class="empty">${esc(msg)}</div>`;
+}
+
+function watch(id){
+  if (stream) stream.close();
+  stream = new EventSource(`${API}/v1/runs/${id}/events`);
+
+  stream.onmessage = ev => {
+    let e; try{ e = JSON.parse(ev.data); }catch{ return; }
+
+    // Every step event is a reason to re-read the journal. `source_kind` is
+    // what distinguishes success from failure: both map to STEP_FINISHED.
+    if (e.type === "STEP_STARTED" || e.type === "STEP_FINISHED" || e.type === "STATE_DELTA"){
+      syncGraph();
+      if (e.type === "STEP_FINISHED"){ refreshDiff(); refreshSuiteSoon(); }
+    }
+
+    if (e.type === "RUN_FINISHED") done();
+  };
+
+  // The stream can only tell us about events it sees; poll as a floor so a
+  // dropped connection never leaves the graph frozen mid-run.
+  clearInterval(poll);
+  poll = setInterval(syncGraph, 2000);
+
+  stream.onerror = () => { /* EventSource reconnects on its own */ };
+}
+
+let suiteTimer = null;
+function refreshSuiteSoon(){
+  clearTimeout(suiteTimer);
+  suiteTimer = setTimeout(async () => {
+    try{
+      const s = await (await fetch(`${API}/fixer/suite`)).json();
+      paintSuite(s, `attempt ${attempts.length}`);
+    }catch(e){}
+  }, 250);
+}
+
+function showAnswer(text){
+  const d = document.createElement("div");
+  d.className = "answer";
+  d.innerHTML = `<h4>What the agent changed</h4>${esc(text)}`;
+  $("judge").appendChild(d);
+  $("judge").scrollTop = $("judge").scrollHeight;
+}
+
+async function done(){
+  if (stream){ stream.close(); stream = null; }
+  clearInterval(poll);
+  await syncGraph();                     // catch anything the last event missed
+  $("go").disabled = false;
+  $("cState").textContent = "finished";
+  await refreshDiff();
+  const s = await (await fetch(`${API}/fixer/suite`)).json();
+  paintSuite(s, "final");
+  refreshWorkspace();
+}
+
+/* ── keep / discard ──────────────────────────────────────── */
+$("keep").onclick = () => {
+  $("actions").classList.add("hide");
+  $("cState").textContent = "changes kept";
+};
+$("discard").onclick = async () => {
+  await fetch(`${API}/fixer/reset`, {method:"POST", headers: auth()});
+  attempts = []; await refreshDiff(); await refreshWorkspace();
+  $("cState").textContent = "discarded";
+};
+$("reset").onclick = async () => {
+  await fetch(`${API}/fixer/reset`, {method:"POST", headers: auth()});
+  nodes.clear(); attempts = [];
+  $("graph").innerHTML = `<div class="empty">Sandbox reset.</div>`;
+  $("judge").innerHTML = "";
+  await refreshDiff(); await refreshWorkspace();
+};
+$("go").onclick = start;
+// Enter inserts a newline (the brief is multi-line); ⌘/Ctrl+Enter submits.
+$("goal").addEventListener("keydown", e => {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)){ e.preventDefault(); start(); }
+});
+
+const esc = s => String(s).replace(/[&<>"']/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+refreshWorkspace(); refreshDiff();
+</script>
+</body>
+</html>

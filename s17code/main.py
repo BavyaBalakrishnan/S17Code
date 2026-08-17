@@ -17,11 +17,12 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 
 ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env")
 
-from s17code import a2a_routes, routes  # noqa: E402
+from s17code import a2a_routes, fixer_routes, routes  # noqa: E402
 from s17code.core.a2a.official import OfficialA2AServer  # noqa: E402
 from s17code.core.a2a.server import A2ADemoServer  # noqa: E402
 from s17code.core.a2a.trust import sign_card  # noqa: E402
@@ -128,10 +129,22 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="S17Code — Live Graph, Memory, Semantic Chunking and A2A", lifespan=lifespan)
+
+# RedGreen's page is served from this origin, but a developer running it from a
+# file:// or a separate dev server still needs to reach the API. Loopback only:
+# this opens the browser's door, not the network's, and every write path behind
+# it still requires the control token.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+)
+
 app.include_router(routes.router)
 app.include_router(a2a_routes.router)
 app.include_router(ui_router)
 app.include_router(events_router)
+app.include_router(fixer_routes.router)
 
 
 @app.get("/healthz")
